@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quản Lý Giặt Ủi</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, doc, updateDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        
+        document.addEventListener('DOMContentLoaded', () => {
+            // Firebase configuration and initialization
+            // NOTE: Replace these with your actual Firebase config if deploying externally
+            const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+            const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+            const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+            
+            const app = initializeApp(firebaseConfig);
+            const db = getFirestore(app);
+            const auth = getAuth(app);
+            
+            let userId = null;
+            
+            // Get DOM elements
+            const addModal = document.getElementById('add-modal');
+            const editModal = document.getElementById('edit-modal');
+            const confirmDeleteModal = document.getElementById('confirm-delete-modal');
+            const errorModal = document.getElementById('error-modal');
+            const ordersTableBody = document.getElementById('orders-table-body');
+            const addForm = document.getElementById('add-form');
+            const editForm = document.getElementById('edit-form');
+            const confirmDeleteButton = document.getElementById('confirm-delete-button');
+
+            // Function to show/hide modal
+            function toggleModal(modal, show) {
+                if (modal) {
+                    modal.style.display = show ? 'flex' : 'none';
+                }
+            }
+
+            // Sign in anonymously
+            onAuthStateChanged(auth, async (user) => {
+                if (user) {
+                    userId = user.uid;
+                    document.getElementById('user-id').textContent = 'ID người dùng: ' + userId;
+                    setupRealtimeListener();
+                } else {
+                    try {
+                        if (initialAuthToken) {
+                             await signInWithCustomToken(auth, initialAuthToken);
+                        } else {
+                             await signInAnonymously(auth);
+                        }
+                    } catch (error) {
+                        console.error("Lỗi xác thực Firebase: ", error);
+                    }
+                }
+            });
+            
+            // Setup real-time listener for orders
+            function setupRealtimeListener() {
+                if (!userId) {
+                    console.error("Không có ID người dùng. Không thể thiết lập trình nghe.");
+                    return;
+                }
+                const collectionPath = `/artifacts/${appId}/users/${userId}/laundry_orders`;
+                const q = collection(db, collectionPath);
+                
+                onSnapshot(q, (snapshot) => {
+                    const orders = [];
+                    let totalRevenue = 0;
+                    snapshot.forEach((doc) => {
+                        const order = { id: doc.id, ...doc.data() };
+                        orders.push(order);
+                        totalRevenue += order.totalPrice || 0;
+                    });
+                    renderOrders(orders);
+                    document.getElementById('total-revenue').textContent = totalRevenue.toLocaleString('vi-VN') + ' VNĐ';
+                }, (error) => {
+                    console.error("Lỗi khi lấy dữ liệu: ", error);
+                });
+            }
+            
+            // Render orders to the table
+            function renderOrders(orders) {
+                ordersTableBody.innerHTML = '';
+                if (orders.length === 0) {
+                    ordersTableBody.innerHTML = '<tr><td colspan="7" class="py-4 text-center text-gray-500">Chưa có đơn hàng nào.</td></tr>';
+                    return;
+                }
+                
+                orders.forEach(order => {
+                    const tr = document.createElement('tr');
+                    tr.className = 'border-b hover:bg-gray-50';
+                    
+                    let statusClass = '';
+                    switch (order.status) {
+                        case 'Đang giặt':
+                            statusClass = 'bg-blue-200 text-blue-800';
+                            break;
+                        case 'Đã xong':
+                            statusClass = 'bg-green-200 text-green-800';
+                            break;
+                        case 'Đã nhận':
+                            statusClass = 'bg-gray-200 text-gray-800';
+                            break;
+                    }
+                    
+                    tr.innerHTML = `
+                        <td class="p-4">${order.customerName}</td>
+                        <td class="p-4">${order.weight} kg</td>
+                        <td class="p-4">${order.pricePerKg ? order.pricePerKg.toLocaleString('vi-VN') : '0'} VNĐ</td>
+                        <td class="p-4">${order.totalPrice ? order.totalPrice.toLocaleString('vi-VN') : '0'} VNĐ</td>
+                        <td class="p-4">${new Date(order.timestamp).toLocaleString()}</td>
+                        <td class="p-4"><span class="px-2 py-1 rounded-full text-xs font-semibold ${statusClass}">${order.status}</span></td>
+                        <td class="p-4 space-x-2">
+                            <button class="edit-btn bg-yellow-500 hover:bg-yellow-600 text-white font-bold py-1 px-3 rounded-full shadow transition-transform transform hover:scale-105" data-id="${order.id}" data-name="${order.customerName}" data-weight="${order.weight}" data-price="${order.pricePerKg}" data-status="${order.status}">Sửa</button>
+                            <button class="delete-btn bg-red-500 hover:bg-red-600 text-white font-bold py-1 px-3 rounded-full shadow transition-transform transform hover:scale-105" data-id="${order.id}">Xóa</button>
+                        </td>
+                    `;
+                    ordersTableBody.appendChild(tr);
+                });
+            }
+            
+            // Event Listeners for buttons
+            document.getElementById('add-button').addEventListener('click', () => {
+                addForm.reset();
+                document.getElementById('add-total-price').textContent = '0 VNĐ';
+                toggleModal(addModal, true);
+            });
+            document.getElementById('add-close-btn').addEventListener('click', () => {
+                toggleModal(addModal, false);
+            });
+            document.getElementById('edit-close-btn').addEventListener('click', () => {
+                toggleModal(editModal, false);
+            });
+            document.getElementById('confirm-delete-close-btn').addEventListener('click', () => {
+                toggleModal(confirmDeleteModal, false);
+            });
+            document.getElementById('error-close-btn').addEventListener('click', () => {
+                toggleModal(errorModal, false);
+            });
+
+            // Calculate total price on input change in Add Modal
+            document.getElementById('weight').addEventListener('input', updateAddTotalPrice);
+            document.getElementById('price-per-kg').addEventListener('input', updateAddTotalPrice);
+            function updateAddTotalPrice() {
+                const weight = parseFloat(document.getElementById('weight').value) || 0;
+                const pricePerKg = parseFloat(document.getElementById('price-per-kg').value) || 0;
+                const totalPrice = weight * pricePerKg;
+                document.getElementById('add-total-price').textContent = totalPrice.toLocaleString('vi-VN') + ' VNĐ';
+            }
+
+            // Calculate total price on input change in Edit Modal
+            document.getElementById('edit-weight').addEventListener('input', updateEditTotalPrice);
+            document.getElementById('edit-price-per-kg').addEventListener('input', updateEditTotalPrice);
+            function updateEditTotalPrice() {
+                const weight = parseFloat(document.getElementById('edit-weight').value) || 0;
+                const pricePerKg = parseFloat(document.getElementById('edit-price-per-kg').value) || 0;
+                const totalPrice = weight * pricePerKg;
+                document.getElementById('edit-total-price').textContent = totalPrice.toLocaleString('vi-VN') + ' VNĐ';
+            }
+            
+            // Save new order
+            addForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const customerName = document.getElementById('customer-name').value;
+                const weight = parseFloat(document.getElementById('weight').value);
+                const pricePerKg = parseFloat(document.getElementById('price-per-kg').value);
+                
+                if (!customerName || isNaN(weight) || isNaN(pricePerKg)) {
+                    toggleModal(errorModal, true);
+                    return;
+                }
+                
+                const collectionPath = `/artifacts/${appId}/users/${userId}/laundry_orders`;
+                const totalPrice = weight * pricePerKg;
+                
+                try {
+                    await addDoc(collection(db, collectionPath), {
+                        customerName,
+                        weight,
+                        pricePerKg,
+                        totalPrice,
+                        status: 'Đã nhận',
+                        timestamp: Date.now()
+                    });
+                    toggleModal(addModal, false);
+                    addForm.reset();
+                } catch (e) {
+                    console.error("Lỗi khi lưu đơn hàng: ", e);
+                    toggleModal(errorModal, true);
+                }
+            });
+
+            // Edit and Delete using event delegation
+            ordersTableBody.addEventListener('click', (e) => {
+                const target = e.target;
+                if (target.classList.contains('edit-btn')) {
+                    const id = target.getAttribute('data-id');
+                    const name = target.getAttribute('data-name');
+                    const weight = target.getAttribute('data-weight');
+                    const price = target.getAttribute('data-price');
+                    const status = target.getAttribute('data-status');
+                    
+                    document.getElementById('order-id').value = id;
+                    document.getElementById('edit-customer-name').value = name;
+                    document.getElementById('edit-weight').value = weight;
+                    document.getElementById('edit-price-per-kg').value = price;
+                    document.getElementById('edit-status').value = status;
+                    updateEditTotalPrice();
+                    toggleModal(editModal, true);
+                } else if (target.classList.contains('delete-btn')) {
+                    const id = target.getAttribute('data-id');
+                    confirmDeleteButton.onclick = () => {
+                        const collectionPath = `/artifacts/${appId}/users/${userId}/laundry_orders`;
+                        deleteDoc(doc(db, collectionPath, id)).then(() => {
+                            toggleModal(confirmDeleteModal, false);
+                        }).catch((e) => {
+                            console.error("Lỗi khi xóa đơn hàng: ", e);
+                            toggleModal(errorModal, true);
+                        });
+                    };
+                    toggleModal(confirmDeleteModal, true);
+                }
+            });
+
+            // Save edited order
+            editForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const orderId = document.getElementById('order-id').value;
+                const customerName = document.getElementById('edit-customer-name').value;
+                const weight = parseFloat(document.getElementById('edit-weight').value);
+                const pricePerKg = parseFloat(document.getElementById('edit-price-per-kg').value);
+                const status = document.getElementById('edit-status').value;
+                
+                if (!customerName || isNaN(weight) || isNaN(pricePerKg)) {
+                    toggleModal(errorModal, true);
+                    return;
+                }
+                
+                const collectionPath = `/artifacts/${appId}/users/${userId}/laundry_orders`;
+                const docRef = doc(db, collectionPath, orderId);
+                const totalPrice = weight * pricePerKg;
+                
+                try {
+                    await updateDoc(docRef, { customerName, weight, pricePerKg, totalPrice, status });
+                    toggleModal(editModal, false);
+                } catch (e) {
+                    console.error("Lỗi khi cập nhật đơn hàng: ", e);
+                    toggleModal(errorModal, true);
+                }
+            });
+        });
+    </script>
+</head>
+<body class="bg-gray-100 font-sans antialiased text-gray-800">
+    <div class="container mx-auto p-4 md:p-8">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl md:text-5xl font-extrabold text-blue-600 mb-2">Quản Lý Giặt Ủi</h1>
+            <p id="user-id" class="text-sm md:text-base text-gray-500"></p>
+        </header>
+        
+        <div class="bg-white rounded-lg shadow-xl p-4 md:p-6 mb-8">
+            <div class="flex flex-col md:flex-row justify-between items-center mb-4 md:mb-6">
+                <h2 class="text-xl md:text-2xl font-bold mb-2 md:mb-0">Danh Sách Đơn Hàng</h2>
+                <button id="add-button" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-2 px-4 rounded-full shadow transition-transform transform hover:scale-105">
+                    + Thêm Đơn Hàng
+                </button>
+            </div>
+            
+            <div class="mb-6 p-4 bg-gray-100 rounded-lg shadow-inner">
+                <p class="text-lg font-semibold text-gray-700">Tổng tiền các đơn hàng: <span id="total-revenue" class="text-green-600 font-bold">0 VNĐ</span></p>
+            </div>
+            
+            <div class="overflow-x-auto">
+                <table class="min-w-full bg-white rounded-lg overflow-hidden">
+                    <thead class="bg-gray-200">
+                        <tr>
+                            <th class="text-left p-4 font-semibold text-sm md:text-base">Tên Khách Hàng</th>
+                            <th class="text-left p-4 font-semibold text-sm md:text-base">Khối Lượng</th>
+                            <th class="text-left p-4 font-semibold text-sm md:text-base">Đơn giá</th>
+                            <th class="text-left p-4 font-semibold text-sm md:text-base">Thành tiền</th>
+                            <th class="text-left p-4 font-semibold text-sm md:text-base">Thời Gian</th>
+                            <th class="text-left p-4 font-semibold text-sm md:text-base">Trạng Thái</th>
+                            <th class="text-left p-4 font-semibold text-sm md:text-base">Thao Tác</th>
+                        </tr>
+                    </thead>
+                    <tbody id="orders-table-body">
+                        <!-- Orders will be rendered here by JavaScript -->
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Add Modal -->
+        <div id="add-modal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden justify-center items-center z-50">
+            <div class="bg-white rounded-lg p-6 md:p-8 w-11/12 md:w-1/2 lg:w-1/3 shadow-xl">
+                <h3 class="text-2xl font-bold mb-4">Thêm Đơn Hàng Mới</h3>
+                <form id="add-form">
+                    <div class="mb-4">
+                        <label for="customer-name" class="block text-gray-700 font-semibold mb-2">Tên Khách Hàng</label>
+                        <input type="text" id="customer-name" name="customerName" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" required>
+                    </div>
+                    <div class="mb-4">
+                        <label for="weight" class="block text-gray-700 font-semibold mb-2">Khối Lượng (kg)</label>
+                        <input type="number" id="weight" name="weight" step="0.1" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" required>
+                    </div>
+                    <div class="mb-4">
+                        <label for="price-per-kg" class="block text-gray-700 font-semibold mb-2">Đơn giá (VNĐ/kg)</label>
+                        <input type="number" id="price-per-kg" name="pricePerKg" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" required>
+                    </div>
+                    <div class="mb-4 p-3 bg-gray-100 rounded-lg">
+                        <p class="text-sm font-semibold text-gray-700">Thành tiền: <span id="add-total-price" class="font-bold text-lg text-blue-600">0 VNĐ</span></p>
+                    </div>
+                    <div class="flex justify-end space-x-4">
+                        <button type="button" id="add-close-btn" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-2 px-4 rounded-full transition-transform transform hover:scale-105">Hủy</button>
+                        <button type="submit" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-2 px-4 rounded-full transition-transform transform hover:scale-105">Lưu Đơn Hàng</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
+        <!-- Edit Modal -->
+        <div id="edit-modal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden justify-center items-center z-50">
+            <div class="bg-white rounded-lg p-6 md:p-8 w-11/12 md:w-1/2 lg:w-1/3 shadow-xl">
+                <h3 class="text-2xl font-bold mb-4">Sửa Đơn Hàng</h3>
+                <form id="edit-form">
+                    <input type="hidden" id="order-id">
+                    <div class="mb-4">
+                        <label for="edit-customer-name" class="block text-gray-700 font-semibold mb-2">Tên Khách Hàng</label>
+                        <input type="text" id="edit-customer-name" name="customerName" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" required>
+                    </div>
+                    <div class="mb-4">
+                        <label for="edit-weight" class="block text-gray-700 font-semibold mb-2">Khối Lượng (kg)</label>
+                        <input type="number" id="edit-weight" name="weight" step="0.1" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" required>
+                    </div>
+                    <div class="mb-4">
+                        <label for="edit-price-per-kg" class="block text-gray-700 font-semibold mb-2">Đơn giá (VNĐ/kg)</label>
+                        <input type="number" id="edit-price-per-kg" name="pricePerKg" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" required>
+                    </div>
+                    <div class="mb-4 p-3 bg-gray-100 rounded-lg">
+                        <p class="text-sm font-semibold text-gray-700">Thành tiền: <span id="edit-total-price" class="font-bold text-lg text-blue-600">0 VNĐ</span></p>
+                    </div>
+                    <div class="mb-4">
+                        <label for="edit-status" class="block text-gray-700 font-semibold mb-2">Trạng Thái</label>
+                        <select id="edit-status" name="status" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                            <option value="Đã nhận">Đã nhận</option>
+                            <option value="Đang giặt">Đang giặt</option>
+                            <option value="Đã xong">Đã xong</option>
+                        </select>
+                    </div>
+                    <div class="flex justify-end space-x-4">
+                        <button type="button" id="edit-close-btn" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-2 px-4 rounded-full transition-transform transform hover:scale-105">Hủy</button>
+                        <button type="submit" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-2 px-4 rounded-full transition-transform transform hover:scale-105">Lưu Thay Đổi</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+        
+        <!-- Confirmation Modal -->
+        <div id="confirm-delete-modal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden justify-center items-center z-50">
+            <div class="bg-white rounded-lg p-6 md:p-8 w-11/12 md:w-1/2 lg:w-1/3 shadow-xl text-center">
+                <h3 class="text-2xl font-bold mb-4">Xác nhận xóa</h3>
+                <p class="mb-6">Bạn có chắc chắn muốn xóa đơn hàng này không?</p>
+                <div class="flex justify-center space-x-4">
+                    <button type="button" id="confirm-delete-close-btn" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-bold py-2 px-4 rounded-full transition-transform transform hover:scale-105">Hủy</button>
+                    <button type="button" id="confirm-delete-button" class="bg-red-500 hover:bg-red-600 text-white font-bold py-2 px-4 rounded-full transition-transform transform hover:scale-105">Xóa</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Error Modal -->
+        <div id="error-modal" class="fixed inset-0 bg-gray-600 bg-opacity-50 hidden justify-center items-center z-50">
+            <div class="bg-white rounded-lg p-6 md:p-8 w-11/12 md:w-1/2 lg:w-1/3 shadow-xl text-center">
+                <h3 class="text-2xl font-bold mb-4">Lỗi</h3>
+                <p class="mb-6">Đã xảy ra lỗi. Vui lòng thử lại.</p>
+                <button type="button" id="error-close-btn" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-2 px-4 rounded-full transition-transform transform hover:scale-105">Đóng</button>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
